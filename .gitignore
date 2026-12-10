@@ -1,4 +1,7 @@
 *.class
+.idea
+BUILDS
+dist
 
 # Package Files #
 /0.3.0.10

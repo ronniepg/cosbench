@@ -13,6 +13,9 @@ public interface S3Constants {
     String ENDPOINT_KEY = "endpoint";
     String ENDPOINT_DEFAULT = "http://s3.amazonaws.com";
 
+    String REGION_KEY = "region";
+    String REGION_DEFAULT = "";
+
     // --------------------------------------------------------------------------
     // AUTHENTICATION
     // --------------------------------------------------------------------------

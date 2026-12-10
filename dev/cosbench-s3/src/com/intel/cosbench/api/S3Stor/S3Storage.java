@@ -8,6 +8,7 @@ import org.apache.http.HttpStatus;
 
 import com.amazonaws.*;
 import com.amazonaws.auth.*;
+import com.amazonaws.regions.Region;
 import com.amazonaws.services.s3.*;
 import com.amazonaws.services.s3.model.*;
 
@@ -22,6 +23,8 @@ public class S3Storage extends NoneStorage {
     private String accessKey;
     private String secretKey;
     private String endpoint;
+    private String region;
+    private boolean useV4;
     
     private AmazonS3 client;
 
@@ -34,6 +37,7 @@ public class S3Storage extends NoneStorage {
     	parms.put(CONN_TIMEOUT_KEY, timeout);
     	
     	endpoint = config.get(ENDPOINT_KEY, ENDPOINT_DEFAULT);
+        region = config.get(REGION_KEY, REGION_DEFAULT);
         accessKey = config.get(AUTH_USERNAME_KEY, AUTH_USERNAME_DEFAULT);
         secretKey = config.get(AUTH_PASSWORD_KEY, AUTH_PASSWORD_DEFAULT);
 
@@ -43,6 +47,7 @@ public class S3Storage extends NoneStorage {
 		String proxyPort = config.get(PROXY_PORT_KEY, "");
         
         parms.put(ENDPOINT_KEY, endpoint);
+        parms.put(REGION_KEY, region);
     	parms.put(AUTH_USERNAME_KEY, accessKey);
     	parms.put(AUTH_PASSWORD_KEY, secretKey);
     	parms.put(PATH_STYLE_ACCESS_KEY, pathStyleAccess);
@@ -55,7 +60,14 @@ public class S3Storage extends NoneStorage {
         clientConf.setConnectionTimeout(timeout);
         clientConf.setSocketTimeout(timeout);
         clientConf.withUseExpectContinue(false);
-        clientConf.withSignerOverride("S3SignerType");
+        String enableV4 = System.getProperty("com.amazonaws.services.s3.enableV4");
+        if(enableV4 == null) {
+        	useV4 = false;
+        	clientConf.withSignerOverride("S3SignerType");
+        } else {
+        	useV4 = true;
+        	clientConf.withSignerOverride("AWSS3V4SignerType");
+        }
 //        clientConf.setProtocol(Protocol.HTTP);
 		if((!proxyHost.equals(""))&&(!proxyPort.equals(""))){
 			clientConf.setProxyHost(proxyHost);
@@ -63,9 +75,14 @@ public class S3Storage extends NoneStorage {
 		}
         
         AWSCredentials myCredentials = new BasicAWSCredentials(accessKey, secretKey);
-        client = new AmazonS3Client(myCredentials, clientConf);
-        client.setEndpoint(endpoint);
-        client.setS3ClientOptions(new S3ClientOptions().withPathStyleAccess(pathStyleAccess));
+        AmazonS3Client s3Client = new AmazonS3Client(myCredentials, clientConf);
+        s3Client.setEndpoint(endpoint);
+        if (!region.equals("")) {
+        	s3Client.setSignerRegionOverride(region);
+        }
+        s3Client.setS3ClientOptions(new S3ClientOptions().withPathStyleAccess(pathStyleAccess));
+        client = s3Client;
+//        client.setRegion(com.amazonaws.services.s3.model.Region.fromValue(s3RegionId)); -- us-east-1 not defined?
         
         logger.debug("S3 client has been initialized");
     }
@@ -123,8 +140,17 @@ public class S3Storage extends NoneStorage {
     		ObjectMetadata metadata = new ObjectMetadata();
     		metadata.setContentLength(length);
     		metadata.setContentType("application/octet-stream");
+    		if (useV4) {
+    			metadata.setContentEncoding("aws-chunked");
+    		}
     		
-        	client.putObject(container, object, data, metadata);
+    		PutObjectRequest putRequest = new PutObjectRequest(container, object, new EofSafeInputStream(data), metadata);
+    		if (length > 0 && length < Integer.MAX_VALUE) {
+    			putRequest.getRequestClientOptions().setReadLimit((int) length + 1);
+    		} else if (length >= Integer.MAX_VALUE) {
+    			putRequest.getRequestClientOptions().setReadLimit(Integer.MAX_VALUE);
+    		}
+        	client.putObject(putRequest);
         } catch (Exception e) {
             throw new StorageException(e);
         }
@@ -157,6 +183,52 @@ public class S3Storage extends NoneStorage {
         	}
         } catch (Exception e) {
             throw new StorageException(e);
+        }
+    }
+
+    private static class EofSafeInputStream extends FilterInputStream {
+        private boolean eof = false;
+
+        protected EofSafeInputStream(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (eof) {
+                return -1;
+            }
+            int b = super.read();
+            if (b == -1) {
+                eof = true;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (eof) {
+                return -1;
+            }
+            int n = super.read(b, off, len);
+            if (n == -1) {
+                eof = true;
+            }
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            if (eof) {
+                return 0;
+            }
+            return super.skip(n);
+        }
+
+        @Override
+        public synchronized void reset() throws IOException {
+            super.reset();
+            eof = false;
         }
     }
 
